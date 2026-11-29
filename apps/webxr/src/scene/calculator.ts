@@ -47,6 +47,11 @@ export class CalculatorView {
     display.position.set(0, 1.78, BODY.depth / 2 + 0.002);
     this.group.add(display);
 
+    // Luz de relleno frontal propia: en los mundos nocturnos o a contraluz las teclas serían ilegibles.
+    const fill = new THREE.PointLight(0xffffff, 2.5, 4, 1);
+    fill.position.set(0, 1.6, 1.3);
+    this.group.add(fill);
+
     this.buildKeys();
     this.renderDisplay();
   }
