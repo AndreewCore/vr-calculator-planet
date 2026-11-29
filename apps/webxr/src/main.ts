@@ -1,25 +1,32 @@
 import * as THREE from "three";
 import { VRButton } from "three/examples/jsm/webxr/VRButton.js";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { Key } from "@vrcalc/calculator-core";
-import { CalculatorView } from "./scene/calculator";
+import { PipesBoard } from "./scene/pipesBoard";
+import { configureAssets } from "./scene/worlds/assets";
 import { WorldManager, type ButtonMapping } from "./scene/worlds/worldManager";
 import { BUTTON_ORDER, PLANETS, type ActionButton, type PlanetId } from "./scene/worlds/types";
 import { ControllerInput } from "./input/controllers";
 import { PlayArea, Teleport } from "./input/teleport";
 import { ButtonLabels } from "./input/buttonLabels";
+import { Grabbables } from "./input/grabbables";
+import { SnapTurn } from "./input/snapTurn";
 
-/** Distancia entre el jugador y la calculadora, en metros. */
-const CALCULATOR_DISTANCE = 1.8;
+/** Distancia entre el jugador y el tablero del puzzle, en metros. */
+const BOARD_DISTANCE = 1.8;
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(window.devicePixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
+// ACES comprime el rango de los HDRI (sol, lava) de forma parecida a una cámara real.
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.xr.enabled = true;
-// local-floor coloca y = 0 en el suelo real, así la calculadora queda apoyada en el terreno.
+// local-floor coloca y = 0 en el suelo real, así el tablero y los objetos quedan apoyados en el terreno.
 renderer.xr.setReferenceSpaceType("local-floor");
 document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer));
+configureAssets(renderer);
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 1000);
@@ -30,22 +37,31 @@ const player = new THREE.Group();
 player.add(camera);
 scene.add(player);
 
-const calculator = new CalculatorView();
-calculator.group.position.set(0, 0, -CALCULATOR_DISTANCE);
-scene.add(calculator.group);
+const board = new PipesBoard();
+board.group.position.set(0, 0, -BOARD_DISTANCE);
+scene.add(board.group);
+
+const grabbables = new Grabbables(scene);
+grabbables.load().catch((err) => console.error("No se pudieron cargar los objetos agarrables", err));
 
 const worlds = new WorldManager(scene, camera);
-const area = new PlayArea(calculator.group.position.clone());
-const controllers = new ControllerInput(renderer, player, calculator, (button) => worlds.travelWith(button));
+// Radio interior pequeño: el tablero es una placa fina, basta con no atravesarla.
+const area = new PlayArea(board.group.position.clone(), 3, 0.5);
+const controllers = new ControllerInput(renderer, player, board, grabbables, (button) => worlds.travelWith(button));
 const teleport = new Teleport(scene, player, camera, controllers.states, area);
+const snapTurn = new SnapTurn(player, camera, controllers.states, teleport);
 const labels = new ButtonLabels(camera, controllers.states);
+const hands = controllers.states.map((s) => s.grip);
 worlds.onChange((id, mapping) => {
   labels.refresh(mapping);
   renderPlanetHud(id, mapping);
 });
 
 // Al salir de VR el visor ya no posiciona la cámara: se vuelve al origen para que OrbitControls cuadre.
-renderer.xr.addEventListener("sessionend", () => player.position.set(0, 0, 0));
+renderer.xr.addEventListener("sessionend", () => {
+  player.position.set(0, 0, 0);
+  player.rotation.set(0, 0, 0);
+});
 setupDesktopFallback();
 
 const clock = new THREE.Clock();
@@ -53,10 +69,12 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.1);
   if (renderer.xr.isPresenting) {
     teleport.update();
+    snapTurn.update();
     labels.update(dt);
   }
   controllers.update();
-  calculator.update(dt);
+  grabbables.update(dt, hands);
+  board.update(dt);
   worlds.update(dt);
   renderer.render(scene, camera);
 });
@@ -79,12 +97,12 @@ function renderPlanetHud(id: PlanetId, mapping: ButtonMapping): void {
 }
 
 /**
- * Permite probar sin visor: órbita con el ratón, clic en las teclas o en el suelo (teletransporte),
- * teclado para la calculadora y las letras A/B/X/Y para simular los botones de los controles.
+ * Permite probar sin visor: órbita con el ratón, clic en los tiles, en «Nuevo» o en el suelo
+ * (teletransporte), y las letras A/B/X/Y para simular los botones de los controles.
  */
 function setupDesktopFallback(): void {
   const orbit = new OrbitControls(camera, renderer.domElement);
-  orbit.target.set(0, 1.4, -CALCULATOR_DISTANCE);
+  orbit.target.set(0, 1.3, -BOARD_DISTANCE);
   orbit.update();
   // En VR la cámara la controla el visor; OrbitControls la pelearía.
   renderer.xr.addEventListener("sessionstart", () => (orbit.enabled = false));
@@ -100,8 +118,8 @@ function setupDesktopFallback(): void {
     if (Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) return;
     pointer.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
     raycaster.setFromCamera(pointer, camera);
-    const [hit] = raycaster.intersectObjects(calculator.keyMeshes, false);
-    if (hit) return calculator.press(hit.object as THREE.Mesh);
+    const [hit] = raycaster.intersectObjects(board.targets, false);
+    if (hit) return board.activate(hit.object as THREE.Mesh);
 
     const point = raycaster.ray.intersectPlane(floor, new THREE.Vector3());
     if (!point || !area.contains(point)) return;
@@ -115,8 +133,7 @@ function setupDesktopFallback(): void {
   const buttonKeys: Record<string, ActionButton> = { a: "A", b: "B", x: "X", y: "Y" };
   window.addEventListener("keydown", (e) => {
     const letter = e.key.toLowerCase();
-    if (letter in buttonKeys) return worlds.travelWith(buttonKeys[letter]);
-    const key = e.key === "Enter" ? "=" : e.key === "Escape" || letter === "c" ? "C" : e.key;
-    if (/^[0-9+\-*/=C]$/.test(key)) calculator.pressKey(key as Key);
+    if (letter in buttonKeys) worlds.travelWith(buttonKeys[letter]);
+    else if (letter === "n") board.newPuzzle();
   });
 }

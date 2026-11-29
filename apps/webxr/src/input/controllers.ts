@@ -1,7 +1,8 @@
 import * as THREE from "three";
 import { XRControllerModelFactory, type XRControllerModel } from "three/examples/jsm/webxr/XRControllerModelFactory.js";
-import type { CalculatorView } from "../scene/calculator";
+import type { PipesBoard } from "../scene/pipesBoard";
 import type { ActionButton } from "../scene/worlds/types";
+import type { Grabbables } from "./grabbables";
 
 const RAY_LENGTH = 5;
 
@@ -25,7 +26,10 @@ export interface ControllerState {
   prev: [boolean, boolean];
 }
 
-/** Gestiona ambos controles: rayo láser para pulsar teclas y botones A/B/X/Y para viajar de planeta. */
+/**
+ * Gestiona ambos controles: el gatillo agarra objetos (de cerca o con el rayo) o gira tiles del puzzle,
+ * y los botones A/B/X/Y viajan de planeta.
+ */
 export class ControllerInput {
   readonly states: ControllerState[] = [];
   private readonly raycaster = new THREE.Raycaster();
@@ -38,7 +42,8 @@ export class ControllerInput {
   constructor(
     renderer: THREE.WebGLRenderer,
     parent: THREE.Object3D,
-    private readonly calculator: CalculatorView,
+    private readonly board: PipesBoard,
+    private readonly grabbables: Grabbables,
     private readonly onActionButton: (button: ActionButton) => void,
   ) {
     const modelFactory = new XRControllerModelFactory();
@@ -55,12 +60,13 @@ export class ControllerInput {
 
       const state: ControllerState = { controller, grip, model, ray, source: null, prev: [false, false] };
       controller.addEventListener("connected", (e) => (state.source = e.data));
-      controller.addEventListener("disconnected", () => (state.source = null));
-      // El gatillo dispara "select"; se usa selectstart para que la tecla responda al instante.
-      controller.addEventListener("selectstart", () => {
-        const hit = this.intersectKey(controller);
-        if (hit) this.calculator.press(hit);
+      controller.addEventListener("disconnected", () => {
+        this.grabbables.release(grip);
+        state.source = null;
       });
+      // selectstart (y no select) para que el gatillo responda al apretar, no al soltar.
+      controller.addEventListener("selectstart", () => this.trigger(state));
+      controller.addEventListener("selectend", () => this.grabbables.release(grip));
       this.states.push(state);
     }
   }
@@ -69,13 +75,22 @@ export class ControllerInput {
   update(): void {
     let hovered: THREE.Mesh | null = null;
     for (const state of this.states) {
-      // Con el rayo oculto (apuntando el teletransporte) tampoco se resaltan teclas.
-      const hit = state.ray.visible ? this.intersectKey(state.controller, true) : null;
-      if (hit) hovered = hit.mesh;
+      // Con el rayo oculto (apuntando el teletransporte) tampoco se resalta nada.
+      const hit = state.ray.visible ? this.intersect(state.controller) : null;
+      if (hit && !this.grabbables.owns(hit.object)) hovered = hit.object as THREE.Mesh;
       state.ray.scale.z = hit ? hit.distance : RAY_LENGTH;
       this.pollActionButtons(state);
     }
-    this.calculator.setHovered(hovered);
+    this.board.setHovered(hovered);
+  }
+
+  /** Gatillo: agarrar de cerca tiene prioridad; si no, actúa sobre lo que apunte el rayo. */
+  private trigger(state: ControllerState): void {
+    if (this.grabbables.grabNear(state.grip)) return;
+    const hit = this.intersect(state.controller);
+    if (!hit) return;
+    if (this.grabbables.owns(hit.object)) this.grabbables.grabMesh(hit.object, state.grip);
+    else this.board.activate(hit.object as THREE.Mesh);
   }
 
   /** Detecta pulsaciones nuevas de los botones de acción y avisa del botón pulsado. */
@@ -90,16 +105,12 @@ export class ControllerInput {
     }
   }
 
-  /** Lanza un rayo desde el control y devuelve la tecla impactada (con distancia si se pide). */
-  private intersectKey(controller: THREE.XRTargetRaySpace): THREE.Mesh | null;
-  private intersectKey(controller: THREE.XRTargetRaySpace, withDistance: true): { mesh: THREE.Mesh; distance: number } | null;
-  private intersectKey(controller: THREE.XRTargetRaySpace, withDistance = false) {
+  /** Lanza un rayo desde el control y devuelve el primer objetivo (tile, botón u objeto) impactado. */
+  private intersect(controller: THREE.XRTargetRaySpace): THREE.Intersection | null {
     this.raycaster.setFromXRController(controller);
     this.raycaster.far = RAY_LENGTH;
-    const [hit] = this.raycaster.intersectObjects(this.calculator.keyMeshes, false);
-    if (!hit) return null;
-    const mesh = hit.object as THREE.Mesh;
-    return withDistance ? { mesh, distance: hit.distance } : mesh;
+    const [hit] = this.raycaster.intersectObjects([...this.board.targets, ...this.grabbables.meshes], false);
+    return hit ?? null;
   }
 }
 

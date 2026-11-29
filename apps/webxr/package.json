@@ -10,8 +10,8 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
-    "@vrcalc/calculator-core": "workspace:*",
-    "three": "^0.170.0"
+    "three": "^0.170.0",
+    "@vrcalc/pipes-core": "workspace:*"
   },
   "devDependencies": {
     "@types/three": "^0.170.0",

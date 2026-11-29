@@ -13,12 +13,12 @@ const RELEASE_THRESHOLD = -0.3;
 const VALID_COLOR = 0x5dff8a;
 const INVALID_COLOR = 0xff5d5d;
 
-/** Zona transitable: un anillo alrededor de la calculadora, sin poder meterse dentro de ella. */
+/** Zona transitable: un anillo alrededor del tablero, sin poder meterse dentro de él. */
 export class PlayArea {
   /**
-   * @param center centro de la calculadora en el suelo.
+   * @param center centro del tablero en el suelo.
    * @param outer radio máximo al que puede alejarse el jugador.
-   * @param inner radio mínimo, para no atravesar el cuerpo de la calculadora.
+   * @param inner radio mínimo, para no atravesar el tablero.
    */
   constructor(
     readonly center: THREE.Vector3,
@@ -106,6 +106,11 @@ export class Teleport {
     this.keepInside();
   }
 
+  /** true si ese mando está apuntando un teletransporte (stick hacia delante). */
+  isAiming(state: ControllerState): boolean {
+    return this.aims.get(state)?.aiming ?? false;
+  }
+
   /** Coloca el rig para que la cabeza quede sobre el punto indicado. */
   teleportTo(target: THREE.Vector3): void {
     this.camera.getWorldPosition(this.head);
@@ -149,7 +154,7 @@ export class Teleport {
     return hit;
   }
 
-  /** Si el jugador camina físicamente fuera del área (o hacia la calculadora), lo devuelve al borde. */
+  /** Si el jugador camina físicamente fuera del área (o hacia el tablero), lo devuelve al borde. */
   private keepInside(): void {
     this.camera.getWorldPosition(this.head);
     const fix = this.area.correction(this.head, this.tmp);
