@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>VR Calculator Planets</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+      #hint {
+        position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+        color: #cfe3ff; font: 14px system-ui, sans-serif; opacity: .8; text-align: center;
+      }
+      #planets {
+        position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+        display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center;
+        color: #fff; font: 13px system-ui, sans-serif; max-width: calc(100vw - 32px);
+      }
+      #planets strong { font-size: 16px; margin-right: 6px; }
+      #planets span { background: rgba(10, 12, 20, .75); border: 2px solid; border-radius: 999px; padding: 4px 10px; }
+    </style>
+  </head>
+  <body>
+    <div id="hint">Pulsa «ENTER VR» · En escritorio: arrastra para mirar, clic o teclado para la calculadora, clic en el suelo para moverte, A/B/X/Y para viajar</div>
+    <div id="planets"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
