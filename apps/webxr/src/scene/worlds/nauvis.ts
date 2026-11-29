@@ -1,114 +1,162 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { World } from "./types";
-import { createGround, createInstanced, createSkyBody, randomRingPoint } from "./common";
+import { instanceModel, loadModel, loadPbr, loadSky } from "./assets";
+import { createGround, createInstanced, createRockGeometry, createSun, createWater, randomRingPoint, skyFog, terrainHeight } from "./common";
 
 /** Amplitud del relieve; los objetos la usan para apoyarse sobre el terreno. */
 const RELIEF = 0.9;
 
-/** Nauvis: planeta templado de praderas verdes, bosques bajos, charcas y cielo despejado. */
-export function createNauvis(): World {
+/** Nauvis: pradera templada con pinares, rocas con musgo, helechos, lagunas y cielo de nubes dispersas. */
+export async function createNauvis(): Promise<World> {
+  const [sky, ground, rock, bark, fern] = await Promise.all([
+    loadSky("kloofendal_48d_partly_cloudy_puresky"),
+    loadPbr("leafy_grass", { repeat: 1 / 3 }),
+    loadPbr("mossy_rock"),
+    loadPbr("pine_bark"),
+    loadModel("fern_02"),
+  ]);
   const group = new THREE.Group();
-  const sky = new THREE.Color(0x9cc6e4);
 
-  group.add(createGround({ colors: [0x46702f, 0x7d8f3c], amplitude: RELIEF }));
-  group.add(createTrees(70));
-  group.add(createRocks(35));
-  group.add(createPuddles(6));
+  group.add(createGround({ material: ground, amplitude: RELIEF, tint: [0xffffff, 0xb8c48a] }));
+  const lake = createWater({ y: -0.55, color: 0x1d3a44, roughness: 0.04 });
+  group.add(lake.mesh);
+  group.add(createPines(bark, ground.map!, 70));
+  group.add(createRocks(rock, 36));
+  group.add(
+    instanceModel(fern, 45, (d) => {
+      const p = randomRingPoint(3.5, 30, RELIEF);
+      d.position.copy(p);
+      d.rotation.y = Math.random() * Math.PI * 2;
+      d.scale.setScalar(0.7 + Math.random() * 0.8);
+    }, 0.55),
+  );
+  const grass = createGrass(5000);
+  group.add(grass.mesh);
 
-  const clouds = createClouds(14);
-  group.add(clouds);
-  group.add(createSkyBody(10, 0xd8dde6, [170, 140, -260]));
-
-  group.add(new THREE.HemisphereLight(0xcfe6ff, 0x3a5a22, 1.1));
-  const sun = new THREE.DirectionalLight(0xfff1d6, 2.4);
-  sun.position.set(60, 90, 40);
-  group.add(sun);
+  group.add(createSun(sky, 0xfff1d6, 2.2));
 
   return {
     group,
-    background: sky,
-    fog: new THREE.Fog(sky, 25, 150),
+    sky,
+    fog: skyFog(sky, 40, 260),
     update(dt) {
-      // Las nubes giran lentamente alrededor del jugador: viento sin tener que reciclar posiciones.
-      clouds.rotation.y += dt * 0.01;
+      lake.update(dt);
+      grass.update(dt);
     },
   };
 }
 
-/** Bosque bajo: troncos y copas cónicas instanciadas, dejando libre el entorno de la calculadora. */
-function createTrees(count: number): THREE.Group {
+/** Pinos: tronco con corteza real y copa de varios conos deformados, todo instanciado. */
+function createPines(bark: THREE.MeshStandardMaterial, leaves: THREE.Texture, count: number): THREE.Group {
   const spots = Array.from({ length: count }, () => ({
-    p: randomRingPoint(8, 55, RELIEF),
-    s: 0.8 + Math.random() * 1.2,
-    yaw: Math.random() * Math.PI,
+    p: randomRingPoint(9, 60, RELIEF),
+    s: 0.8 + Math.random() * 1.4,
+    yaw: Math.random() * Math.PI * 2,
   }));
-  const trunks = createInstanced(
-    new THREE.CylinderGeometry(0.12, 0.18, 1.2, 6),
-    new THREE.MeshStandardMaterial({ color: 0x5a3b24, roughness: 1, flatShading: true }),
-    count,
-    (d, i) => {
-      const { p, s } = spots[i];
-      d.position.set(p.x, p.y + 0.6 * s, p.z);
-      d.scale.setScalar(s);
-    },
-  );
+  for (const map of [bark.map, bark.normalMap, bark.aoMap]) map?.repeat.set(2, 3);
+  const trunks = createInstanced(new THREE.CylinderGeometry(0.12, 0.22, 3, 10).translate(0, 1.5, 0), bark, count, (d, i) => {
+    const { p, s } = spots[i];
+    d.position.copy(p);
+    d.scale.setScalar(s);
+  });
+
+  // Copa en capas: cada cono algo deformado para que la silueta no sea un cono de libro.
+  const layers = [0, 1, 2, 3].map((i) => {
+    const radius = 1.5 - i * 0.32;
+    const cone = new THREE.ConeGeometry(radius, 1.9, 14, 3, true).translate(0, 1.6 + i * 0.95, 0);
+    const pos = cone.attributes.position as THREE.BufferAttribute;
+    for (let v = 0; v < pos.count; v++) {
+      const k = 1 + (Math.random() - 0.5) * 0.25;
+      pos.setX(v, pos.getX(v) * k);
+      pos.setZ(v, pos.getZ(v) * k);
+    }
+    cone.computeVertexNormals();
+    return cone;
+  });
+  const needles = leaves.clone();
+  needles.repeat.set(3, 2);
   const crowns = createInstanced(
-    new THREE.ConeGeometry(0.9, 2.4, 7),
-    new THREE.MeshStandardMaterial({ roughness: 0.9, flatShading: true }),
+    mergeGeometries(layers)!,
+    new THREE.MeshStandardMaterial({ map: needles, color: 0x4d6a3a, roughness: 0.9, side: THREE.DoubleSide }),
     count,
     (d, i) => {
       const { p, s, yaw } = spots[i];
-      d.position.set(p.x, p.y + 2.1 * s, p.z);
+      d.position.copy(p);
       d.rotation.y = yaw;
       d.scale.setScalar(s);
-      return new THREE.Color().setHSL(0.27 + Math.random() * 0.06, 0.5, 0.22 + Math.random() * 0.1);
+      return new THREE.Color().setHSL(0.27 + Math.random() * 0.05, 0.25, 0.45 + Math.random() * 0.15);
     },
   );
   return new THREE.Group().add(trunks, crowns);
 }
 
-/** Rocas grises dispersas para dar escala. */
-function createRocks(count: number): THREE.InstancedMesh {
-  return createInstanced(
-    new THREE.DodecahedronGeometry(1, 0),
-    new THREE.MeshStandardMaterial({ color: 0x80807a, roughness: 1, flatShading: true }),
-    count,
-    (d) => {
-      const p = randomRingPoint(6, 40, RELIEF);
-      const s = 0.15 + Math.random() * 0.7;
-      d.position.set(p.x, p.y + s * 0.3, p.z);
-      d.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-      d.scale.set(s, s * 0.7, s);
-    },
-  );
+/** Rocas con musgo semienterradas, en tres formas distintas para que no se repitan. */
+function createRocks(material: THREE.MeshStandardMaterial, count: number): THREE.Group {
+  const group = new THREE.Group();
+  for (let variant = 0; variant < 3; variant++) {
+    group.add(
+      createInstanced(createRockGeometry(variant * 10), material, Math.ceil(count / 3), (d) => {
+        const p = randomRingPoint(4, 40, RELIEF);
+        const s = 0.2 + Math.random() * 0.9;
+        d.position.set(p.x, p.y + s * 0.15, p.z);
+        d.rotation.set(Math.random() * 0.4, Math.random() * Math.PI * 2, Math.random() * 0.4);
+        d.scale.set(s * (1 + Math.random() * 0.6), s * 0.6, s);
+      }),
+    );
+  }
+  return group;
 }
 
-/** Charcas de agua azul que reflejan el cielo. */
-function createPuddles(count: number): THREE.InstancedMesh {
-  return createInstanced(
-    new THREE.CircleGeometry(1, 20).rotateX(-Math.PI / 2),
-    new THREE.MeshStandardMaterial({ color: 0x3b78a8, roughness: 0.1, metalness: 0.4 }),
-    count,
-    (d) => {
-      const p = randomRingPoint(9, 30, RELIEF);
-      d.position.set(p.x, p.y + 0.05, p.z);
-      d.scale.set(1.5 + Math.random() * 3, 1, 1 + Math.random() * 2);
-      d.rotation.y = Math.random() * Math.PI;
-    },
-  );
-}
+/**
+ * Césped: briznas instanciadas alrededor del jugador que se mecen con un desplazamiento en el
+ * vertex shader (más barato que actualizar miles de matrices por frame).
+ */
+function createGrass(count: number): { mesh: THREE.InstancedMesh; update: (dt: number) => void } {
+  // Brizna: tira de 3 segmentos que se estrecha hacia la punta; uv.y = altura relativa.
+  const blade = new THREE.PlaneGeometry(0.035, 1, 1, 3).translate(0, 0.5, 0);
+  const pos = blade.attributes.position as THREE.BufferAttribute;
+  const colors = new Float32Array(pos.count * 3);
+  const base = new THREE.Color(0x2f4a18);
+  const tip = new THREE.Color(0x9fb85a);
+  const c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    const h = pos.getY(i);
+    pos.setX(i, pos.getX(i) * (1 - h));
+    c.lerpColors(base, tip, h);
+    colors.set([c.r, c.g, c.b], i * 3);
+  }
+  blade.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+  blade.computeVertexNormals();
 
-/** Nubes blancas achatadas a gran altura. */
-function createClouds(count: number): THREE.InstancedMesh {
-  return createInstanced(
-    new THREE.IcosahedronGeometry(1, 1),
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, flatShading: true, transparent: true, opacity: 0.85 }),
-    count,
-    (d) => {
-      const angle = Math.random() * Math.PI * 2;
-      const dist = 60 + Math.random() * 120;
-      d.position.set(Math.cos(angle) * dist, 45 + Math.random() * 30, Math.sin(angle) * dist);
-      d.scale.set(12 + Math.random() * 14, 3 + Math.random() * 2, 7 + Math.random() * 6);
-    },
-  );
+  const material = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8, side: THREE.DoubleSide });
+  const time = { value: 0 };
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = time;
+    shader.vertexShader = `uniform float uTime;\n${shader.vertexShader}`.replace(
+      "#include <begin_vertex>",
+      `#include <begin_vertex>
+      // Fase según la posición de la instancia: el viento recorre el prado como una ola.
+      vec3 root = instanceMatrix[3].xyz;
+      float sway = sin(uTime * 1.8 + root.x * 0.35 + root.z * 0.25) * 0.5 + sin(uTime * 3.1 + root.x) * 0.15;
+      transformed.x += sway * 0.25 * uv.y * uv.y;`,
+    );
+  };
+
+  const mesh = createInstanced(blade, material, count, (d) => {
+    // Distribución sesgada hacia el centro: más briznas cerca, donde se ven, y menos a lo lejos.
+    const dist = 0.6 + Math.pow(Math.random(), 1.6) * 16;
+    const angle = Math.random() * Math.PI * 2;
+    const x = Math.cos(angle) * dist;
+    const z = Math.sin(angle) * dist;
+    d.position.set(x, terrainHeight(x, z, RELIEF) - 0.02, z);
+    d.rotation.set((Math.random() - 0.5) * 0.4, Math.random() * Math.PI, 0);
+    // Césped segado en la zona de juego: si no, taparía los objetos agarrables del suelo.
+    const mown = THREE.MathUtils.smoothstep(dist, 3, 5);
+    d.scale.set(1, 0.05 + Math.random() * (0.06 + 0.25 * mown) + 0.07 * mown, 1);
+  });
+  // Las sombras de miles de briznas cuestan demasiado en el Quest y apenas se notarían.
+  mesh.castShadow = false;
+  mesh.frustumCulled = false;
+  return { mesh, update: (dt) => (time.value += dt) };
 }

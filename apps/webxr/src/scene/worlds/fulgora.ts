@@ -1,49 +1,76 @@
 import * as THREE from "three";
 import type { World } from "./types";
-import { createGround, createInstanced, createLiquidPlane, createSkyBody, createStarfield, randomRingPoint, terrainHeight } from "./common";
+import { instanceModel, loadModel, loadPbr, loadSky } from "./assets";
+import { createGround, createInstanced, createSun, createWater, randomRingPoint, skyFog, terrainHeight } from "./common";
 
 /** Amplitud del relieve; la chatarra y los pararrayos la usan para apoyarse en el suelo. */
 const RELIEF = 0.5;
 /** Tiempo que un relámpago permanece visible, en segundos. */
 const BOLT_DURATION = 0.18;
+/** Modelos de chatarra (Poly Haven) y su altura en metros dentro de los montones. */
+const SCRAP_MODELS: [id: string, height: number, count: number][] = [
+  ["old_tyre", 0.22, 30],
+  ["barrel_03", 0.9, 24],
+  ["can_rusted", 0.15, 40],
+  ["propane_tank", 0.55, 16],
+  ["old_military_crate", 0.3, 20],
+];
 
-/** Fulgora: isla desértica violeta en un mar de aceite, sembrada de chatarra y ruinas bajo tormentas eléctricas. */
-export function createFulgora(): World {
+/** Fulgora: isla de arena violácea en un mar de aceite, sembrada de chatarra y ruinas bajo tormentas eléctricas. */
+export async function createFulgora(): Promise<World> {
+  const [sky, ground, rust, ...scrapModels] = await Promise.all([
+    // Crepúsculo teñido de violeta: el cielo eléctrico de Fulgora.
+    loadSky("qwantani_moonrise_puresky", [0.45, 0.3, 0.75]),
+    loadPbr("dense_sand", { repeat: 1 / 3 }),
+    loadPbr("rusty_metal_02", { repeat: 2 }),
+    ...SCRAP_MODELS.map(([id]) => loadModel(id)),
+  ]);
   const group = new THREE.Group();
-  const sky = new THREE.Color(0x1a0d2c);
 
-  group.add(createGround({ colors: [0x3e3048, 0x6a5560], amplitude: RELIEF }));
-  group.add(
-    createLiquidPlane(-0.35, new THREE.MeshStandardMaterial({ color: 0x0b0712, roughness: 0.15, metalness: 0.85 })),
-  );
-  group.add(createScrap(160));
-  group.add(createRuins(22));
+  group.add(createGround({ material: ground, amplitude: RELIEF, tint: [0xb7a0c8, 0x8a6f92] }));
+  const oil = createWater({ y: -0.35, color: 0x07040c, roughness: 0.03, metalness: 0.5, flow: 0.008 });
+  group.add(oil.mesh);
+
+  const piles = Array.from({ length: 16 }, () => randomRingPoint(6, 24, RELIEF));
+  const inPile = (d: THREE.Object3D, spread: number) => {
+    const pile = piles[Math.floor(Math.random() * piles.length)];
+    const x = pile.x + (Math.random() - 0.5) * spread;
+    const z = pile.z + (Math.random() - 0.5) * spread;
+    d.position.set(x, terrainHeight(x, z, RELIEF) - 0.03, z);
+  };
+  scrapModels.forEach((model, m) => {
+    const [, height, count] = SCRAP_MODELS[m];
+    group.add(
+      instanceModel(model, count, (d) => {
+        inPile(d, 3);
+        // Algunos tumbados o volcados: así parece un vertedero y no un almacén ordenado.
+        d.rotation.set(Math.random() < 0.4 ? Math.PI / 2 : 0, Math.random() * Math.PI * 2, (Math.random() - 0.5) * 0.4);
+        d.scale.setScalar(0.8 + Math.random() * 0.6);
+      }, height),
+    );
+  });
+  group.add(createScrapPlates(rust, inPile, 70));
+  group.add(createRuins(rust, 22));
   const rodTips = createLightningRods(group, 4);
 
-  group.add(createStarfield(2500, 0xd8c8ff));
-  group.add(createSkyBody(9, 0x9a8aa8, [120, 110, -240]));
-  group.add(createSkyBody(5, 0xc0a0a0, [-180, 80, -150]));
-
-  const ambient = new THREE.HemisphereLight(0x8a6aba, 0x201430, 1.1);
-  group.add(ambient);
-  const moonLight = new THREE.DirectionalLight(0xc8b0ff, 1.4);
-  moonLight.position.set(120, 110, -240);
+  const moonLight = createSun(sky, 0xc8b0ff, 1.3);
   group.add(moonLight);
+  const ambient = new THREE.HemisphereLight(0x8a6aba, 0x201430, 0.4);
+  group.add(ambient);
 
   const bolt = createBolt();
   group.add(bolt.line);
   const flash = new THREE.PointLight(0xd8c8ff, 0, 400, 0);
   group.add(flash);
 
-  let time = 0;
   let nextStrike = 1.5;
   let boltLeft = 0;
   return {
     group,
-    background: sky,
-    fog: new THREE.Fog(0x24143a, 15, 160),
+    sky,
+    fog: skyFog(sky, 20, 180, 0xc8a8ff),
     update(dt) {
-      time += dt;
+      oil.update(dt);
       nextStrike -= dt;
       if (nextStrike <= 0) {
         // Un tercio de los rayos cae en los pararrayos cercanos, como si los atrajeran.
@@ -58,60 +85,55 @@ export function createFulgora(): World {
       const k = boltLeft > 0 ? (Math.sin((boltLeft / BOLT_DURATION) * Math.PI * 3) > 0 ? 1 : 0.3) : 0;
       bolt.line.visible = boltLeft > 0;
       flash.intensity = k * 6;
-      ambient.intensity = 1.1 + k * 1.4;
+      ambient.intensity = 0.4 + k * 1.6;
     },
   };
 }
 
-/** Montones de chatarra: cajas y bidones metálicos amontonados en grupos, con tonos óxido y acero. */
-function createScrap(count: number): THREE.Group {
-  const piles = Array.from({ length: 18 }, () => randomRingPoint(7, 22, RELIEF));
-  const palette = [0x6a4a3a, 0x8a6a4a, 0x5a5a66, 0x7a7a88, 0x4a3a44];
-  const place = (d: THREE.Object3D) => {
-    const pile = piles[Math.floor(Math.random() * piles.length)];
-    const s = 0.2 + Math.random() * 0.6;
-    d.position.set(pile.x + (Math.random() - 0.5) * 3, pile.y + Math.random() * 0.6, pile.z + (Math.random() - 0.5) * 3);
+/** Planchas y vigas oxidadas entre los montones de chatarra. */
+function createScrapPlates(
+  rust: THREE.MeshStandardMaterial,
+  inPile: (d: THREE.Object3D, spread: number) => void,
+  count: number,
+): THREE.InstancedMesh {
+  return createInstanced(new THREE.BoxGeometry(1, 1, 1), rust, count, (d) => {
+    inPile(d, 3.5);
+    d.position.y += Math.random() * 0.3;
     d.rotation.set(Math.random() * 3, Math.random() * 3, Math.random() * 3);
-    d.scale.set(s * (0.5 + Math.random()), s, s * (0.5 + Math.random() * 2));
-    return palette[Math.floor(Math.random() * palette.length)];
-  };
-  const material = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0.7, flatShading: true });
-  const boxes = createInstanced(new THREE.BoxGeometry(1, 1, 1), material, count, place);
-  const drums = createInstanced(new THREE.CylinderGeometry(0.5, 0.5, 1, 8), material, Math.floor(count / 3), place);
-  return new THREE.Group().add(boxes, drums);
+    const beam = Math.random() < 0.4;
+    d.scale.set(beam ? 0.12 : 0.6 + Math.random(), 0.03 + Math.random() * 0.05, beam ? 1.5 + Math.random() * 2 : 0.5 + Math.random());
+  });
 }
 
-/** Ruinas de torres de una civilización desaparecida, algunas inclinadas, en el horizonte. */
-function createRuins(count: number): THREE.InstancedMesh {
-  return createInstanced(
-    new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshStandardMaterial({ color: 0x2a2232, roughness: 0.9, flatShading: true }),
-    count,
-    (d) => {
-      const p = randomRingPoint(45, 120);
-      const h = 12 + Math.random() * 35;
-      const w = 3 + Math.random() * 6;
-      d.position.set(p.x, p.y + h / 2 - 2, p.z);
-      d.scale.set(w, h, w * (0.6 + Math.random() * 0.8));
-      d.rotation.set((Math.random() - 0.5) * 0.25, Math.random() * Math.PI, (Math.random() - 0.5) * 0.25);
-    },
-  );
+/** Ruinas de torres metálicas de una civilización desaparecida, algunas inclinadas, en el horizonte. */
+function createRuins(rust: THREE.MeshStandardMaterial, count: number): THREE.InstancedMesh {
+  const material = rust.clone();
+  material.color.setHex(0x6a5a70);
+  return createInstanced(new THREE.BoxGeometry(1, 1, 1), material, count, (d) => {
+    const p = randomRingPoint(45, 120);
+    const h = 12 + Math.random() * 35;
+    const w = 3 + Math.random() * 6;
+    d.position.set(p.x, p.y + h / 2 - 2, p.z);
+    d.scale.set(w, h, w * (0.6 + Math.random() * 0.8));
+    d.rotation.set((Math.random() - 0.5) * 0.25, Math.random() * Math.PI, (Math.random() - 0.5) * 0.25);
+  });
 }
 
 /** Pararrayos con punta luminosa; devuelve la posición de cada punta para dirigir rayos hacia ellas. */
 function createLightningRods(group: THREE.Group, count: number): THREE.Vector3[] {
   const tips: THREE.Vector3[] = [];
-  const pole = new THREE.MeshStandardMaterial({ color: 0x8a8a9a, metalness: 0.8, roughness: 0.3 });
-  const tip = new THREE.MeshBasicMaterial({ color: 0xcab8ff });
+  const pole = new THREE.MeshStandardMaterial({ color: 0x8a8a9a, metalness: 0.9, roughness: 0.35 });
+  const tip = new THREE.MeshStandardMaterial({ color: 0x9080c0, emissive: 0xcab8ff, emissiveIntensity: 2 });
   for (let i = 0; i < count; i++) {
     const angle = (i / count) * Math.PI * 2 + 0.4;
     const dist = 9 + Math.random() * 5;
     const x = Math.cos(angle) * dist;
     const z = Math.sin(angle) * dist;
     const p = new THREE.Vector3(x, terrainHeight(x, z, RELIEF), z);
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.12, 5, 6), pole);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.12, 5, 12), pole);
     rod.position.set(p.x, p.y + 2.5, p.z);
-    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.18, 12, 8), tip);
+    rod.castShadow = true;
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.18, 20, 12), tip);
     ball.position.set(p.x, p.y + 5.1, p.z);
     group.add(rod, ball);
     tips.push(ball.position.clone());

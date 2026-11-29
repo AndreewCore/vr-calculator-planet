@@ -1,85 +1,91 @@
 import * as THREE from "three";
 import type { World } from "./types";
+import { loadPbr, loadSky } from "./assets";
 import {
   createFallingParticles,
   createGround,
   createInstanced,
-  createLiquidPlane,
-  createSkyBody,
-  createStarfield,
+  createRockGeometry,
+  createSun,
+  createWater,
   randomRingPoint,
+  skyFog,
 } from "./common";
 
-/** Altura del océano helado; el suelo sobresale como una pequeña isla de hielo. */
+/** Altura del océano helado; el suelo sobresale como una pequeña isla de nieve. */
 const SEA_LEVEL = -0.4;
 
-/** Aquilo: isla de hielo en un océano polar oscuro, con témpanos, icebergs, nieve y auroras. */
-export function createAquilo(): World {
+/** Aquilo: isla nevada en un océano polar nocturno, con témpanos, icebergs, nieve y auroras. */
+export async function createAquilo(): Promise<World> {
+  const [sky, ground] = await Promise.all([loadSky("qwantani_night_puresky", [0.05, 0.07, 0.13]), loadPbr("snow_02", { repeat: 1 / 2.5 })]);
   const group = new THREE.Group();
-  const sky = new THREE.Color(0x050a1c);
 
-  group.add(createGround({ colors: [0xdfeaf4, 0xa9bfd6], amplitude: 0.3, roughness: 0.6 }));
-  group.add(createLiquidPlane(SEA_LEVEL, new THREE.MeshStandardMaterial({ color: 0x0a2140, roughness: 0.1, metalness: 0.4 })));
-  group.add(createIceFloes(70));
-  group.add(createIcebergs(26));
+  group.add(createGround({ material: ground, amplitude: 0.3, tint: [0xe8f0ff, 0xb8c8e0] }));
+  const ocean = createWater({ y: SEA_LEVEL, color: 0x041428, roughness: 0.03, flow: 0.012 });
+  group.add(ocean.mesh);
+
+  // Hielo: capa de barniz (clearcoat) sobre una base algo rugosa, como el hielo pulido por el viento.
+  const ice = new THREE.MeshPhysicalMaterial({
+    color: 0xbfe0f4,
+    roughness: 0.35,
+    clearcoat: 1,
+    clearcoatRoughness: 0.08,
+    sheen: 0.3,
+    sheenColor: 0x9fd8ff,
+  });
+  group.add(createIceFloes(ice, 70));
+  group.add(createIcebergs(ice, 26));
 
   const snow = createFallingParticles({ count: 1400, color: 0xffffff, size: 0.04, speed: 0.8, halfSize: 16, height: 12 });
   group.add(snow.points);
 
   const aurora = createAurora();
   group.add(aurora.mesh);
-  group.add(createStarfield(3500, 0xdfe8ff, 1.4));
-  group.add(createSkyBody(14, 0x8aa0c0, [-150, 50, -260]));
 
-  group.add(new THREE.HemisphereLight(0x6f8fd0, 0x0c1424, 0.8));
-  const sun = new THREE.DirectionalLight(0xbfd8ff, 1.1);
-  // Sol muy bajo en el horizonte: luz rasante y sombras largas de invierno polar.
-  sun.position.set(-150, 25, -260);
-  group.add(sun);
+  // Luz de luna fría y una pizca de verde de la aurora sobre la nieve.
+  group.add(createSun(sky, 0xbfd8ff, 0.9));
+  group.add(new THREE.HemisphereLight(0x5fd0a0, 0x0c1424, 0.35));
 
   let time = 0;
   return {
     group,
-    background: sky,
-    fog: new THREE.Fog(0x0b1530, 15, 150),
+    sky,
+    fog: skyFog(sky, 20, 170, 0x9ab0ff),
+    environmentIntensity: 2.5,
     update(dt) {
       time += dt;
+      ocean.update(dt);
       snow.update(dt, time);
       aurora.update(time);
     },
   };
 }
 
-/** Témpanos hexagonales flotando en el océano alrededor de la isla. */
-function createIceFloes(count: number): THREE.InstancedMesh {
-  return createInstanced(
-    new THREE.CylinderGeometry(1, 1, 0.3, 6),
-    new THREE.MeshStandardMaterial({ roughness: 0.5, flatShading: true }),
-    count,
-    (d) => {
-      const p = randomRingPoint(18, 70);
-      d.position.set(p.x, SEA_LEVEL + 0.05, p.z);
-      d.rotation.y = Math.random() * Math.PI;
-      d.scale.set(0.8 + Math.random() * 2.5, 1, 0.8 + Math.random() * 2.5);
-      return new THREE.Color().setHSL(0.58, 0.3, 0.75 + Math.random() * 0.15);
-    },
-  );
+/** Témpanos irregulares y planos flotando en el océano alrededor de la isla. */
+function createIceFloes(material: THREE.Material, count: number): THREE.Group {
+  const group = new THREE.Group();
+  for (let variant = 0; variant < 2; variant++) {
+    group.add(
+      createInstanced(createRockGeometry(variant * 7 + 3, 2, 0.25), material, count / 2, (d) => {
+        const p = randomRingPoint(18, 70);
+        d.position.set(p.x, SEA_LEVEL + 0.02, p.z);
+        d.rotation.y = Math.random() * Math.PI;
+        d.scale.set(0.8 + Math.random() * 2.5, 0.12, 0.8 + Math.random() * 2.5);
+      }),
+    );
+  }
+  return group;
 }
 
-/** Icebergs facetados que asoman en el horizonte. */
-function createIcebergs(count: number): THREE.InstancedMesh {
-  return createInstanced(
-    new THREE.IcosahedronGeometry(1, 0),
-    new THREE.MeshStandardMaterial({ color: 0xcfe6ff, roughness: 0.35, flatShading: true }),
-    count,
-    (d) => {
-      const p = randomRingPoint(35, 120);
-      const s = 3 + Math.random() * 7;
-      d.position.set(p.x, SEA_LEVEL, p.z);
-      d.rotation.set(Math.random(), Math.random() * 3, Math.random());
-      d.scale.set(s, s * (1 + Math.random() * 1.5), s * (0.7 + Math.random() * 0.6));
-    },
-  );
+/** Icebergs facetados por la erosión que asoman en el horizonte. */
+function createIcebergs(material: THREE.Material, count: number): THREE.InstancedMesh {
+  return createInstanced(createRockGeometry(42, 3, 0.45), material, count, (d) => {
+    const p = randomRingPoint(35, 120);
+    const s = 3 + Math.random() * 7;
+    d.position.set(p.x, SEA_LEVEL, p.z);
+    d.rotation.set(Math.random() * 0.3, Math.random() * 3, Math.random() * 0.3);
+    d.scale.set(s, s * (1 + Math.random() * 1.5), s * (0.7 + Math.random() * 0.6));
+  });
 }
 
 /** Aurora boreal: cinta curva en el cielo con un shader aditivo que ondula y cambia de color. */

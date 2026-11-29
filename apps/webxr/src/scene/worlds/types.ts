@@ -1,4 +1,5 @@
 import type * as THREE from "three";
+import type { Sky } from "./assets";
 
 export type PlanetId = "nauvis" | "vulcanus" | "fulgora" | "gleba" | "aquilo";
 
@@ -22,8 +23,12 @@ export const BUTTON_ORDER: readonly ActionButton[] = ["X", "Y", "A", "B"];
 /** Un escenario planetario construido y listo para añadirse a la escena. */
 export interface World {
   group: THREE.Group;
-  background: THREE.Color;
+  /** HDRI que hace de fondo y de iluminación ambiental (reflejos incluidos). */
+  sky: Sky;
   fog: THREE.Fog | null;
+  /** Brillo del fondo y de la luz ambiental del HDRI (1 por defecto). */
+  skyIntensity?: number;
+  environmentIntensity?: number;
   /** Anima los elementos vivos del mundo (lava, relámpagos, nieve...). */
   update(dt: number): void;
 }

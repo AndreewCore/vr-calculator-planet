@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { World } from "./types";
-import { createDotTexture, createGround, createInstanced, createLiquidPlane, randomRingPoint } from "./common";
+import { loadPbr, loadSky } from "./assets";
+import { createDotTexture, createGround, createInstanced, createSun, createWater, randomRingPoint, skyFog } from "./common";
 
 /** Amplitud del relieve; la vegetación la usa para brotar desde el suelo. */
 const RELIEF = 0.45;
@@ -13,18 +14,17 @@ interface Stalk {
   phase: number;
 }
 
-/** Gleba: pantano húmedo y brumoso cubierto de vegetación fúngica de tonos pastel que se mece. */
-export function createGleba(): World {
+/** Gleba: pantano húmedo y brumoso de lodo y hojarasca, cubierto de vegetación fúngica pastel que se mece. */
+export async function createGleba(): Promise<World> {
+  const [sky, ground] = await Promise.all([
+    loadSky("kloofendal_misty_morning_puresky"),
+    loadPbr("brown_mud_leaves_01", { repeat: 1 / 3 }),
+  ]);
   const group = new THREE.Group();
-  const sky = new THREE.Color(0xa7ab7a);
 
-  group.add(createGround({ colors: [0x4f5e28, 0x7f6c3a], amplitude: RELIEF }));
-  group.add(
-    createLiquidPlane(
-      -0.15,
-      new THREE.MeshStandardMaterial({ color: 0x4a5a34, roughness: 0.25, metalness: 0.2, transparent: true, opacity: 0.88 }),
-    ),
-  );
+  group.add(createGround({ material: ground, amplitude: RELIEF, tint: [0xffffff, 0x9aa070] }));
+  const swamp = createWater({ y: -0.15, color: 0x2e3a1e, roughness: 0.08, opacity: 0.92, flow: 0.006 });
+  group.add(swamp.mesh);
 
   const flora = createFungalFlora(90);
   group.add(flora.group);
@@ -33,19 +33,17 @@ export function createGleba(): World {
   const spores = createSpores(500);
   group.add(spores.points);
 
-  group.add(new THREE.HemisphereLight(0xf2f0b0, 0x3a2a1a, 1.3));
-  const sun = new THREE.DirectionalLight(0xffe8c0, 1.1);
-  sun.position.set(-40, 70, 30);
-  group.add(sun);
+  group.add(createSun(sky, 0xffe8c0, 1.4));
 
   let time = 0;
   return {
     group,
-    background: sky,
+    sky,
     // Niebla densa y cercana: es lo que más define la sensación de pantano.
-    fog: new THREE.Fog(sky, 6, 75),
+    fog: skyFog(sky, 6, 75, 0xd8e0b0),
     update(dt) {
       time += dt;
+      swamp.update(dt);
       flora.update(time);
       spores.update(time);
     },
@@ -64,15 +62,16 @@ function createFungalFlora(count: number): { group: THREE.Group; update: (time: 
   const capPalette = [0xff9cc8, 0xf6d24a, 0xd88aff, 0xffb27a, 0xa8e070];
 
   // Cilindro con origen en la base para que la rotación lo incline desde el suelo.
-  const stalkGeometry = new THREE.CylinderGeometry(0.06, 0.16, 1, 6).translate(0, 0.5, 0);
+  const stalkGeometry = new THREE.CylinderGeometry(0.06, 0.16, 1, 12, 4).translate(0, 0.5, 0);
   const stems = createInstanced(
     stalkGeometry,
-    new THREE.MeshStandardMaterial({ color: 0xd8c8a0, roughness: 0.8, flatShading: true }),
+    new THREE.MeshStandardMaterial({ color: 0xd8c8a0, roughness: 0.65 }),
     count,
     () => undefined,
   );
-  const capMaterial = new THREE.MeshStandardMaterial({ roughness: 0.5, flatShading: true, emissive: 0x221018 });
-  const caps = createInstanced(new THREE.SphereGeometry(1, 10, 6), capMaterial, count, () =>
+  // Sombreros húmedos y algo translúcidos: brillo especular alto y un leve emisivo que simula dispersión.
+  const capMaterial = new THREE.MeshPhysicalMaterial({ roughness: 0.35, clearcoat: 0.6, sheen: 0.5, emissive: 0x2a1420 });
+  const caps = createInstanced(new THREE.SphereGeometry(1, 24, 14), capMaterial, count, () =>
     capPalette[Math.floor(Math.random() * capPalette.length)],
   );
 
@@ -106,8 +105,8 @@ function createFungalFlora(count: number): { group: THREE.Group; update: (time: 
 /** Bulbos luminosos a ras de suelo: dan puntos de color cálido entre la bruma. */
 function createBulbs(count: number): THREE.InstancedMesh {
   return createInstanced(
-    new THREE.IcosahedronGeometry(1, 1),
-    new THREE.MeshStandardMaterial({ roughness: 0.4, emissive: 0x553322, flatShading: true }),
+    new THREE.SphereGeometry(1, 16, 12),
+    new THREE.MeshStandardMaterial({ roughness: 0.3, emissive: 0x553322 }),
     count,
     (d) => {
       const p = randomRingPoint(5.5, 35, RELIEF);

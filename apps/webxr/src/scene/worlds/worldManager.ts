@@ -7,7 +7,7 @@ import { createFulgora } from "./fulgora";
 import { createGleba } from "./gleba";
 import { createAquilo } from "./aquilo";
 
-const BUILDERS: Record<PlanetId, () => World> = {
+const BUILDERS: Record<PlanetId, () => Promise<World>> = {
   nauvis: createNauvis,
   vulcanus: createVulcanus,
   fulgora: createFulgora,
@@ -20,30 +20,35 @@ const FADE_TIME = 0.35;
 
 export type ButtonMapping = Record<ActionButton, PlanetId>;
 
-/** Mantiene el planeta activo, gestiona el viaje con fundido a negro y el mapeo dinámico de botones. */
+/**
+ * Mantiene el planeta activo, gestiona el viaje con fundido a negro y el mapeo dinámico de botones.
+ * Los mundos se cargan de forma asíncrona (HDRI, texturas, modelos) mientras la pantalla está en negro.
+ */
 export class WorldManager {
-  private world: World;
+  private world: World | null = null;
   private currentId: PlanetId;
-  private pending: PlanetId | null = null;
-  /** Opacidad del velo negro: sube hacia 1 al salir y baja a 0 al llegar. */
-  private fade = 0;
+  private pending: PlanetId | null;
+  /** true mientras se descargan los assets del planeta pendiente. */
+  private loading = false;
+  /** Opacidad del velo negro: sube hacia 1 al salir y baja a 0 al llegar. Arranca en negro. */
+  private fade = 1;
   private readonly veil: THREE.Mesh;
   private readonly veilMaterial: THREE.MeshBasicMaterial;
   private readonly listeners: ((id: PlanetId, mapping: ButtonMapping) => void)[] = [];
 
-  /** Construye el planeta inicial y cuelga el velo del fundido de la cámara. */
+  /** Cuelga el velo del fundido de la cámara y empieza a cargar el planeta inicial. */
   constructor(
     private readonly scene: THREE.Scene,
     camera: THREE.Camera,
     initial: PlanetId = "nauvis",
   ) {
     this.currentId = initial;
-    this.world = this.build(initial);
+    this.pending = initial;
 
     this.veilMaterial = new THREE.MeshBasicMaterial({
       color: 0x000000,
       transparent: true,
-      opacity: 0,
+      opacity: 1,
       side: THREE.BackSide,
       depthTest: false,
       depthWrite: false,
@@ -52,7 +57,6 @@ export class WorldManager {
     // Esfera pequeña alrededor de los ojos: funciona igual en escritorio y en ambos ojos del visor.
     this.veil = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 8), this.veilMaterial);
     this.veil.renderOrder = 10_000;
-    this.veil.visible = false;
     camera.add(this.veil);
   }
 
@@ -74,7 +78,7 @@ export class WorldManager {
 
   /** Inicia el viaje a un planeta; se ignora si ya hay uno en curso o si ya estás allí. */
   goTo(id: PlanetId): void {
-    if (this.pending || id === this.currentId) return;
+    if (this.pending || (id === this.currentId && this.world)) return;
     this.pending = id;
     this.veil.visible = true;
   }
@@ -85,37 +89,48 @@ export class WorldManager {
     listener(this.currentId, this.mapping());
   }
 
-  /** Anima el fundido, hace el cambio de mundo en el punto negro y actualiza el mundo activo. */
+  /** Anima el fundido, carga y cambia de mundo en el punto negro y actualiza el mundo activo. */
   update(dt: number): void {
     const step = dt / FADE_TIME;
     if (this.pending) {
       this.fade = Math.min(1, this.fade + step);
-      if (this.fade === 1) this.swap(this.pending);
+      if (this.fade === 1 && !this.loading) void this.load(this.pending);
     } else if (this.fade > 0) {
       this.fade = Math.max(0, this.fade - step);
       if (this.fade === 0) this.veil.visible = false;
     }
     this.veilMaterial.opacity = this.fade;
-    this.world.update(dt);
+    this.world?.update(dt);
+  }
+
+  /** Descarga y construye el planeta; si falla, se queda en el actual y se levanta el velo igualmente. */
+  private async load(id: PlanetId): Promise<void> {
+    this.loading = true;
+    try {
+      this.swap(id, await BUILDERS[id]());
+    } catch (err) {
+      console.error(`No se pudo cargar ${id}`, err);
+    } finally {
+      this.pending = null;
+      this.loading = false;
+    }
   }
 
   /** Sustituye el mundo actual por el nuevo, liberando la memoria de GPU del anterior. */
-  private swap(id: PlanetId): void {
-    this.scene.remove(this.world.group);
-    disposeObject(this.world.group);
+  private swap(id: PlanetId, world: World): void {
+    if (this.world) {
+      this.scene.remove(this.world.group);
+      disposeObject(this.world.group);
+      this.world.sky.texture.dispose();
+    }
     this.currentId = id;
-    this.world = this.build(id);
-    this.pending = null;
+    this.world = world;
+    this.scene.add(world.group);
+    this.scene.background = this.scene.environment = world.sky.texture;
+    this.scene.backgroundIntensity = world.skyIntensity ?? 1;
+    this.scene.environmentIntensity = world.environmentIntensity ?? 1;
+    this.scene.fog = world.fog;
     const mapping = this.mapping();
     for (const listener of this.listeners) listener(id, mapping);
-  }
-
-  /** Crea un mundo y aplica su cielo y niebla a la escena. */
-  private build(id: PlanetId): World {
-    const world = BUILDERS[id]();
-    this.scene.add(world.group);
-    this.scene.background = world.background;
-    this.scene.fog = world.fog;
-    return world;
   }
 }
