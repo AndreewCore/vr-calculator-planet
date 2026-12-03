@@ -1,0 +1,7 @@
+newmtl madera_marco
+Kd 0.1470 0.0685 0.0242
+Ns 50
+
+newmtl madera_soporte
+Kd 0.0497 0.0252 0.0103
+Ns 50

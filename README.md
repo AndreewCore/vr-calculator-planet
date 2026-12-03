@@ -35,6 +35,16 @@ En el suelo, alrededor del punto de partida, hay cinco objetos que se pueden aga
 inglesa, un pato de goma, una manzana, una pelota de béisbol y un multímetro. Se conservan al viajar de
 planeta; si uno sale de la zona de juego, reaparece en su sitio.
 
+## Espejos y avatar
+
+Junto al tablero hay un espejo de pie donde te ves como un personaje poligonal (cabeza, torsos, brazos,
+antebrazos, manos-manopla con pulgar, muslos, piernas y pies) que copia tu cabeza y tus mandos; en VR el
+cuerpo solo se ve en el reflejo. Hay cuatro espejos más de prueba: el rayo del mando **rebota** en el cristal
+de cualquiera de ellos, así que puedes girar tiles o atraer objetos apuntando a su reflejo.
+
+Las piezas del personaje y del espejo se exportan a Blender (`blender/`, ver `blender/LEEME.md`) con
+`pnpm --filter @vrcalc/webxr export:blender`.
+
 ## Controles
 
 ### Meta Quest
@@ -106,11 +116,16 @@ WebXR solo funciona en contextos seguros, por eso el servidor de desarrollo usa 
 ```
 packages/pipes-core/             Lógica pura del puzzle: piezas, generador resoluble y corriente + tests vitest
 scripts/fetch-assets.mjs         Descarga (y recomprime) los assets CC0 de Poly Haven
+blender/                         Piezas del personaje y del espejo en OBJ para editarlas en Blender
 apps/webxr/
   index.html                     Página, ayuda y barra de destinos de escritorio
   src/main.ts                    Arranque: renderer, rig del jugador, bucle y modo escritorio
   public/assets/                 HDRI, texturas PBR y modelos glTF (ver CREDITS.md)
+  scripts/export-blender.ts      Genera blender/ a partir de la geometría procedural
   src/scene/pipesBoard.ts        Tablero 3D del puzzle enlazado a pipes-core
+  src/scene/models/              Geometría procedural del personaje y del espejo (solo depende de three)
+  src/scene/avatar.ts            Avatar: sigue cabeza y mandos con IK de dos huesos
+  src/scene/mirror.ts            Espejo (Reflector) con marco, soporte y resolución ajustada al ojo
   src/scene/worlds/
     types.ts                     Planetas, nombres, colores y orden de botones
     assets.ts                    Carga de HDRI (con tinte), materiales PBR y modelos instanciados
@@ -119,6 +134,7 @@ apps/webxr/
     worldManager.ts              Planeta activo, viaje con fundido a negro y mapeo de botones
   src/input/
     controllers.ts               Mandos: gatillo (agarrar / girar tiles), rayo y botones A/B/X/Y
+    reflectiveRay.ts             Trazado del rayo con rebotes en los espejos
     grabbables.ts                Objetos agarrables: agarre cercano y a distancia, lanzamiento y caída
     snapTurn.ts                  Giro de 30° con el stick derecho
     teleport.ts                  Arco de teletransporte y área transitable
@@ -154,6 +170,11 @@ apps/webxr/
   [WebXR Input Profiles](https://github.com/immersive-web/webxr-input-profiles)), con posiciones medidas del
   Touch Plus como respaldo. Solo se muestran si el mando está cerca del centro de la mirada y con su cara
   superior hacia los ojos.
+
+- **Espejos.** Cada espejo es un `Reflector` que vuelve a renderizar la escena desde el ojo reflejado, con una
+  textura del tamaño del ojo (el reflejo se proyecta sobre todo el campo de visión). Un espejo visto dentro de
+  otro no renderiza su propio reflejo: se pinta como cristal plateado. El avatar vive en una capa que la cámara
+  del jugador desactiva en VR y la del espejo sí ve.
 
 ## Flujo de ramas
 
