@@ -6,8 +6,7 @@
     "dev": "pnpm --filter @vrcalc/webxr dev",
     "build": "pnpm -r build",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck",
-    "assets": "node scripts/fetch-assets.mjs"
+    "typecheck": "pnpm -r typecheck"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

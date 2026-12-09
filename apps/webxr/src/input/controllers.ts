@@ -1,22 +1,11 @@
 import * as THREE from "three";
 import { XRControllerModelFactory, type XRControllerModel } from "three/examples/jsm/webxr/XRControllerModelFactory.js";
-import type { PipesBoard } from "../scene/pipesBoard";
-import type { ActionButton } from "../scene/worlds/types";
-import type { Grabbables } from "./grabbables";
-import { RayLine, traceReflectiveRay, type RayMirror } from "./reflectiveRay";
+import type { LaserTracer } from "../dimensions/LaserTracer";
+import type { ItemManager } from "../objects/ItemManager";
+import { RayLine } from "./RayLine";
 
-/** Longitud total del rayo, sumando todos sus tramos rebotados. */
-const RAY_LENGTH = 10;
-
-/**
- * Índices de los botones de acción en el layout "xr-standard" de WebXR:
- * 4 = A (derecho) / X (izquierdo), 5 = B (derecho) / Y (izquierdo).
- */
-export const ACTION_BUTTONS: Record<XRHandedness, [ActionButton, ActionButton] | null> = {
-  right: ["A", "B"],
-  left: ["X", "Y"],
-  none: null,
-};
+/** Índice del botón A (mando derecho) / X (izquierdo) en el layout "xr-standard" de WebXR. */
+const RESET_BUTTON = 4;
 
 export interface ControllerState {
   controller: THREE.XRTargetRaySpace;
@@ -26,13 +15,13 @@ export interface ControllerState {
   ray: THREE.Line;
   rayLine: RayLine;
   source: XRInputSource | null;
-  /** Estado previo de los botones 4 y 5, para disparar solo en el flanco de bajada. */
-  prev: [boolean, boolean];
+  /** Estado previo del botón A/X, para disparar solo en el flanco de bajada. */
+  prevReset: boolean;
 }
 
 /**
- * Gestiona ambos controles: el gatillo agarra objetos (de cerca o con el rayo) o gira tiles del puzzle,
- * y los botones A/B/X/Y viajan de planeta.
+ * Gestiona ambos controles: el gatillo agarra figuras (de cerca, con el rayo o sacándolas de otra
+ * dimensión con el rayo rebotado) y A/X reinicia la habitación.
  */
 export class ControllerInput {
   readonly states: ControllerState[] = [];
@@ -41,16 +30,15 @@ export class ControllerInput {
   /**
    * Crea los dos controles con su modelo 3D y su rayo.
    * @param parent rig del jugador: los mandos deben moverse con él al teletransportarse.
-   * @param onActionButton se llama al pulsar A, B, X o Y.
-   * @param mirrors espejos en los que rebota el rayo.
+   * @param tracer traza el rayo a través de los espejos y las dimensiones.
+   * @param onReset se llama al pulsar A o X.
    */
   constructor(
     renderer: THREE.WebGLRenderer,
     parent: THREE.Object3D,
-    private readonly board: PipesBoard,
-    private readonly grabbables: Grabbables,
-    private readonly onActionButton: (button: ActionButton) => void,
-    private readonly mirrors: readonly RayMirror[] = [],
+    private readonly items: ItemManager,
+    private readonly tracer: LaserTracer,
+    private readonly onReset: () => void,
   ) {
     const modelFactory = new XRControllerModelFactory();
     for (let i = 0; i < 2; i++) {
@@ -65,61 +53,50 @@ export class ControllerInput {
       grip.add(model);
       parent.add(grip);
 
-      const state: ControllerState = { controller, grip, model, ray, rayLine, source: null, prev: [false, false] };
+      const state: ControllerState = { controller, grip, model, ray, rayLine, source: null, prevReset: false };
       controller.addEventListener("connected", (e) => (state.source = e.data));
       controller.addEventListener("disconnected", () => {
-        this.grabbables.release(grip);
+        this.items.release(grip);
         state.source = null;
       });
       // selectstart (y no select) para que el gatillo responda al apretar, no al soltar.
       controller.addEventListener("selectstart", () => this.trigger(state));
-      controller.addEventListener("selectend", () => this.grabbables.release(grip));
+      controller.addEventListener("selectend", () => this.items.release(grip));
       this.states.push(state);
     }
   }
 
-  /** Actualiza rayos/hover y lee los botones de acción cada frame. */
+  /** Actualiza los rayos y lee el botón de reinicio cada frame. */
   update(): void {
-    let hovered: THREE.Mesh | null = null;
     for (const state of this.states) {
       // Con el rayo oculto (apuntando el teletransporte) tampoco se resalta nada.
       // Sin tracking el mando está oculto, y su rayo apuntaría desde una pose vieja.
       if (!state.ray.visible || !state.controller.visible) {
         state.rayLine.clear();
       } else {
-        const { points, hit } = this.trace(state.controller);
-        state.rayLine.setPoints(points);
-        if (hit && !this.grabbables.owns(hit.object)) hovered = hit.object as THREE.Mesh;
+        state.rayLine.setPoints(this.trace(state.controller).points);
       }
-      this.pollActionButtons(state);
+      this.pollResetButton(state);
     }
-    this.board.setHovered(hovered);
   }
 
   /** Gatillo: agarrar de cerca tiene prioridad; si no, actúa sobre lo que apunte el rayo. */
   private trigger(state: ControllerState): void {
-    if (this.grabbables.grabNear(state.grip)) return;
+    if (this.items.grabNear(state.grip)) return;
     const { hit } = this.trace(state.controller);
-    if (!hit) return;
-    if (this.grabbables.owns(hit.object)) this.grabbables.grabMesh(hit.object, state.grip);
-    else this.board.activate(hit.object as THREE.Mesh);
+    if (hit) this.items.grabHit(hit, state.grip);
   }
 
-  /** Detecta pulsaciones nuevas de los botones de acción y avisa del botón pulsado. */
-  private pollActionButtons(state: ControllerState): void {
-    const gamepad = state.source?.gamepad;
-    const mapping = state.source ? ACTION_BUTTONS[state.source.handedness] : null;
-    if (!gamepad || !mapping) return;
-    for (let i = 0; i < 2; i++) {
-      const pressed = gamepad.buttons[4 + i]?.pressed ?? false;
-      if (pressed && !state.prev[i]) this.onActionButton(mapping[i]);
-      state.prev[i] = pressed;
-    }
+  /** Avisa del reinicio en el flanco de bajada de A/X, para no repetirlo mientras se mantiene pulsado. */
+  private pollResetButton(state: ControllerState): void {
+    const pressed = state.source?.gamepad?.buttons[RESET_BUTTON]?.pressed ?? false;
+    if (pressed && !state.prevReset) this.onReset();
+    state.prevReset = pressed;
   }
 
-  /** Lanza el rayo desde el mando, rebotando en los espejos, hasta el primer objetivo (tile, botón u objeto). */
+  /** Lanza el rayo desde el mando a través de los espejos hasta la primera figura de la dimensión que alcance. */
   private trace(controller: THREE.XRTargetRaySpace) {
     this.raycaster.setFromXRController(controller);
-    return traceReflectiveRay(this.raycaster, [...this.board.targets, ...this.grabbables.meshes], this.mirrors, RAY_LENGTH);
+    return this.tracer.trace(this.raycaster.ray);
   }
 }

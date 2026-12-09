@@ -5,8 +5,12 @@ import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js
 
 /** Superficie reflectante (el hueco interior del marco), en metros. */
 export const MIRROR_SIZE = { width: 1.0, height: 1.9, bottom: 0.12 };
+/** Medidas del cristal: ancho, alto y altura de su borde inferior sobre el suelo. */
+export type MirrorSize = typeof MIRROR_SIZE;
 const BORDER = 0.06;
 const DEPTH = 0.05;
+/** Grosor total del marco detrás del cristal: a esta distancia de una pared el espejo queda pegado a ella. */
+export const FRAME_DEPTH = DEPTH;
 
 /** Une cajas sin índice y con normales por cara, como el resto de piezas exportables. */
 function merge(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
@@ -23,9 +27,10 @@ function box(w: number, h: number, d: number, x: number, y: number, z: number): 
 /**
  * Marco octogonal alrededor del cristal: el origen está en el suelo, centrado, y el cristal
  * queda en el plano z = 0 mirando a +Z.
+ * @param size medidas del cristal; por defecto las del espejo de pie que se exporta a Blender.
  */
-export function buildMirrorFrame(): THREE.Mesh {
-  const { width: w, height: h, bottom } = MIRROR_SIZE;
+export function buildMirrorFrame(size: MirrorSize = MIRROR_SIZE): THREE.Mesh {
+  const { width: w, height: h, bottom } = size;
   const cy = bottom + h / 2;
   const cut = 0.14;
   const pieces = [

@@ -13,36 +13,56 @@ const RELEASE_THRESHOLD = -0.3;
 const VALID_COLOR = 0x5dff8a;
 const INVALID_COLOR = 0xff5d5d;
 
-/** Zona transitable: un anillo alrededor del tablero, sin poder meterse dentro de él. */
+/** Rectángulo del suelo (x, z). */
+export interface FloorRect {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
+/** Zona transitable: el suelo de la habitación menos unas zonas bloqueadas (p. ej. el espejo). */
 export class PlayArea {
   /**
-   * @param center centro del tablero en el suelo.
-   * @param outer radio máximo al que puede alejarse el jugador.
-   * @param inner radio mínimo, para no atravesar el tablero.
+   * @param bounds rectángulo por el que puede moverse el jugador.
+   * @param blocked rectángulos dentro de `bounds` donde no se puede estar (no atravesar objetos sólidos).
    */
   constructor(
-    readonly center: THREE.Vector3,
-    readonly outer = 3,
-    readonly inner = 0.9,
+    readonly bounds: FloorRect,
+    readonly blocked: FloorRect[] = [],
   ) {}
 
   /** Indica si un punto del suelo (x, z) está dentro del área permitida. */
   contains(point: THREE.Vector3): boolean {
-    const d = Math.hypot(point.x - this.center.x, point.z - this.center.z);
-    return d <= this.outer && d >= this.inner;
+    return inside(point, this.bounds) && !this.blocked.some((rect) => inside(point, rect));
   }
 
   /** Devuelve el desplazamiento XZ necesario para devolver un punto al área (cero si ya está dentro). */
   correction(point: THREE.Vector3, out = new THREE.Vector3()): THREE.Vector3 {
-    const dx = point.x - this.center.x;
-    const dz = point.z - this.center.z;
-    const d = Math.hypot(dx, dz);
-    out.set(0, 0, 0);
-    if (d < 1e-4) return out.set(0, 0, this.inner);
-    const clamped = THREE.MathUtils.clamp(d, this.inner, this.outer);
-    if (clamped === d) return out;
-    return out.set((dx / d) * (clamped - d), 0, (dz / d) * (clamped - d));
+    const { minX, maxX, minZ, maxZ } = this.bounds;
+    const x = THREE.MathUtils.clamp(point.x, minX, maxX);
+    const z = THREE.MathUtils.clamp(point.z, minZ, maxZ);
+    out.set(x - point.x, 0, z - point.z);
+    for (const rect of this.blocked) {
+      if (!inside(new THREE.Vector3(x, 0, z), rect)) continue;
+      // Salir por el lado más cercano de la zona bloqueada, el empujón más pequeño posible.
+      const exits: [number, number][] = [
+        [rect.minX - x, 0],
+        [rect.maxX - x, 0],
+        [0, rect.minZ - z],
+        [0, rect.maxZ - z],
+      ];
+      const [dx, dz] = exits.reduce((a, b) => (Math.hypot(...a) <= Math.hypot(...b) ? a : b));
+      out.x += dx;
+      out.z += dz;
+    }
+    return out;
   }
+}
+
+/** true si el punto (x, z) cae dentro del rectángulo. */
+function inside(point: THREE.Vector3, rect: FloorRect): boolean {
+  return point.x >= rect.minX && point.x <= rect.maxX && point.z >= rect.minZ && point.z <= rect.maxZ;
 }
 
 interface AimState {
@@ -154,7 +174,7 @@ export class Teleport {
     return hit;
   }
 
-  /** Si el jugador camina físicamente fuera del área (o hacia el tablero), lo devuelve al borde. */
+  /** Si el jugador camina físicamente fuera del área (o hacia el espejo), lo devuelve al borde. */
   private keepInside(): void {
     this.camera.getWorldPosition(this.head);
     const fix = this.area.correction(this.head, this.tmp);

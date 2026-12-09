@@ -10,9 +10,6 @@ importers:
 
   apps/webxr:
     dependencies:
-      '@vrcalc/pipes-core':
-        specifier: workspace:*
-        version: link:../../packages/pipes-core
       three:
         specifier: ^0.170.0
         version: 0.170.0
@@ -29,6 +26,9 @@ importers:
       vite:
         specifier: ^6.0.0
         version: 6.4.6
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9
 
   packages/pipes-core:
     devDependencies:
