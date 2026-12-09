@@ -1,0 +1,35 @@
+newmtl color_2d3445
+Kd 0.0262 0.0343 0.0595
+Ns 50
+
+newmtl color_1f2a3d
+Kd 0.0137 0.0232 0.0467
+Ns 50
+
+newmtl color_3d7bd9
+Kd 0.0467 0.1981 0.6939
+Ns 50
+
+newmtl color_e2b48c
+Kd 0.7605 0.4564 0.2623
+Ns 50
+
+newmtl color_111111
+Kd 0.0056 0.0056 0.0056
+Ns 50
+
+newmtl color_2f62b3
+Kd 0.0284 0.1221 0.4508
+Ns 50
+
+newmtl color_c99772
+Kd 0.5841 0.3095 0.1683
+Ns 50
+
+newmtl color_3b4458
+Kd 0.0437 0.0578 0.0976
+Ns 50
+
+newmtl color_1c1c1f
+Kd 0.0116 0.0116 0.0137
+Ns 50

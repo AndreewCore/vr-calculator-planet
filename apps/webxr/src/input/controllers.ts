@@ -1,31 +1,28 @@
 import * as THREE from "three";
 import { XRControllerModelFactory, type XRControllerModel } from "three/examples/jsm/webxr/XRControllerModelFactory.js";
-import type { CalculatorView } from "../scene/calculator";
-import type { ActionButton } from "../scene/worlds/types";
+import type { LaserTracer } from "../dimensions/LaserTracer";
+import type { ItemManager } from "../objects/ItemManager";
+import { RayLine } from "./RayLine";
 
-const RAY_LENGTH = 5;
-
-/**
- * Índices de los botones de acción en el layout "xr-standard" de WebXR:
- * 4 = A (derecho) / X (izquierdo), 5 = B (derecho) / Y (izquierdo).
- */
-export const ACTION_BUTTONS: Record<XRHandedness, [ActionButton, ActionButton] | null> = {
-  right: ["A", "B"],
-  left: ["X", "Y"],
-  none: null,
-};
+/** Índice del botón A (mando derecho) / X (izquierdo) en el layout "xr-standard" de WebXR. */
+const RESET_BUTTON = 4;
 
 export interface ControllerState {
   controller: THREE.XRTargetRaySpace;
   grip: THREE.XRGripSpace;
   model: XRControllerModel;
+  /** Rayo dibujado (con sus rebotes); el teletransporte lo oculta con `visible` mientras apunta. */
   ray: THREE.Line;
+  rayLine: RayLine;
   source: XRInputSource | null;
-  /** Estado previo de los botones 4 y 5, para disparar solo en el flanco de bajada. */
-  prev: [boolean, boolean];
+  /** Estado previo del botón A/X, para disparar solo en el flanco de bajada. */
+  prevReset: boolean;
 }
 
-/** Gestiona ambos controles: rayo láser para pulsar teclas y botones A/B/X/Y para viajar de planeta. */
+/**
+ * Gestiona ambos controles: el gatillo agarra figuras (de cerca, con el rayo o sacándolas de otra
+ * dimensión con el rayo rebotado) y A/X reinicia la habitación.
+ */
 export class ControllerInput {
   readonly states: ControllerState[] = [];
   private readonly raycaster = new THREE.Raycaster();
@@ -33,80 +30,73 @@ export class ControllerInput {
   /**
    * Crea los dos controles con su modelo 3D y su rayo.
    * @param parent rig del jugador: los mandos deben moverse con él al teletransportarse.
-   * @param onActionButton se llama al pulsar A, B, X o Y.
+   * @param tracer traza el rayo a través de los espejos y las dimensiones.
+   * @param onReset se llama al pulsar A o X.
    */
   constructor(
     renderer: THREE.WebGLRenderer,
     parent: THREE.Object3D,
-    private readonly calculator: CalculatorView,
-    private readonly onActionButton: (button: ActionButton) => void,
+    private readonly items: ItemManager,
+    private readonly tracer: LaserTracer,
+    private readonly onReset: () => void,
   ) {
     const modelFactory = new XRControllerModelFactory();
     for (let i = 0; i < 2; i++) {
       const controller = renderer.xr.getController(i);
-      const ray = createRay();
-      controller.add(ray);
-      parent.add(controller);
+      // En el rig y no en el mando: tras rebotar, los tramos ya no siguen la orientación del mando.
+      const rayLine = new RayLine();
+      const ray = rayLine.line;
+      parent.add(controller, ray);
 
       const grip = renderer.xr.getControllerGrip(i);
       const model = modelFactory.createControllerModel(grip);
       grip.add(model);
       parent.add(grip);
 
-      const state: ControllerState = { controller, grip, model, ray, source: null, prev: [false, false] };
+      const state: ControllerState = { controller, grip, model, ray, rayLine, source: null, prevReset: false };
       controller.addEventListener("connected", (e) => (state.source = e.data));
-      controller.addEventListener("disconnected", () => (state.source = null));
-      // El gatillo dispara "select"; se usa selectstart para que la tecla responda al instante.
-      controller.addEventListener("selectstart", () => {
-        const hit = this.intersectKey(controller);
-        if (hit) this.calculator.press(hit);
+      controller.addEventListener("disconnected", () => {
+        this.items.release(grip);
+        state.source = null;
       });
+      // selectstart (y no select) para que el gatillo responda al apretar, no al soltar.
+      controller.addEventListener("selectstart", () => this.trigger(state));
+      controller.addEventListener("selectend", () => this.items.release(grip));
       this.states.push(state);
     }
   }
 
-  /** Actualiza rayos/hover y lee los botones de acción cada frame. */
+  /** Actualiza los rayos y lee el botón de reinicio cada frame. */
   update(): void {
-    let hovered: THREE.Mesh | null = null;
     for (const state of this.states) {
-      // Con el rayo oculto (apuntando el teletransporte) tampoco se resaltan teclas.
-      const hit = state.ray.visible ? this.intersectKey(state.controller, true) : null;
-      if (hit) hovered = hit.mesh;
-      state.ray.scale.z = hit ? hit.distance : RAY_LENGTH;
-      this.pollActionButtons(state);
-    }
-    this.calculator.setHovered(hovered);
-  }
-
-  /** Detecta pulsaciones nuevas de los botones de acción y avisa del botón pulsado. */
-  private pollActionButtons(state: ControllerState): void {
-    const gamepad = state.source?.gamepad;
-    const mapping = state.source ? ACTION_BUTTONS[state.source.handedness] : null;
-    if (!gamepad || !mapping) return;
-    for (let i = 0; i < 2; i++) {
-      const pressed = gamepad.buttons[4 + i]?.pressed ?? false;
-      if (pressed && !state.prev[i]) this.onActionButton(mapping[i]);
-      state.prev[i] = pressed;
+      // Con el rayo oculto (apuntando el teletransporte) tampoco se resalta nada.
+      // Sin tracking el mando está oculto, y su rayo apuntaría desde una pose vieja.
+      if (!state.ray.visible || !state.controller.visible) {
+        state.rayLine.clear();
+      } else {
+        state.rayLine.setPoints(this.trace(state.controller).points);
+      }
+      this.pollResetButton(state);
     }
   }
 
-  /** Lanza un rayo desde el control y devuelve la tecla impactada (con distancia si se pide). */
-  private intersectKey(controller: THREE.XRTargetRaySpace): THREE.Mesh | null;
-  private intersectKey(controller: THREE.XRTargetRaySpace, withDistance: true): { mesh: THREE.Mesh; distance: number } | null;
-  private intersectKey(controller: THREE.XRTargetRaySpace, withDistance = false) {
+  /** Gatillo: agarrar de cerca tiene prioridad; si no, actúa sobre lo que apunte el rayo. */
+  private trigger(state: ControllerState): void {
+    if (this.items.grabNear(state.grip)) return;
+    const { hit } = this.trace(state.controller);
+    if (hit) this.items.grabHit(hit, state.grip);
+  }
+
+  /** Avisa del reinicio en el flanco de bajada de A/X, para no repetirlo mientras se mantiene pulsado. */
+  private pollResetButton(state: ControllerState): void {
+    const pressed = state.source?.gamepad?.buttons[RESET_BUTTON]?.pressed ?? false;
+    if (pressed && !state.prevReset) this.onReset();
+    state.prevReset = pressed;
+  }
+
+  /** Lanza el rayo desde el mando a través de los espejos hasta la primera figura de la dimensión que alcance. */
+  private trace(controller: THREE.XRTargetRaySpace) {
     this.raycaster.setFromXRController(controller);
-    this.raycaster.far = RAY_LENGTH;
-    const [hit] = this.raycaster.intersectObjects(this.calculator.keyMeshes, false);
-    if (!hit) return null;
-    const mesh = hit.object as THREE.Mesh;
-    return withDistance ? { mesh, distance: hit.distance } : mesh;
+    return this.tracer.trace(this.raycaster.ray);
   }
-}
-
-/** Línea de 1 m apuntando hacia -z; se escala en z para ajustarla a la distancia del impacto. */
-function createRay(): THREE.Line {
-  const geometry = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, -1)]);
-  const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color: 0x9fd4ff }));
-  line.scale.z = RAY_LENGTH;
-  return line;
 }

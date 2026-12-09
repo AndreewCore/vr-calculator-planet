@@ -10,9 +10,6 @@ importers:
 
   apps/webxr:
     dependencies:
-      '@vrcalc/calculator-core':
-        specifier: workspace:*
-        version: link:../../packages/calculator-core
       three:
         specifier: ^0.170.0
         version: 0.170.0
@@ -29,8 +26,11 @@ importers:
       vite:
         specifier: ^6.0.0
         version: 6.4.6
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9
 
-  packages/calculator-core:
+  packages/pipes-core:
     devDependencies:
       typescript:
         specifier: ^5.6.0
